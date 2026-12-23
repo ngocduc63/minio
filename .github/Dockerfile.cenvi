@@ -1,0 +1,59 @@
+# Image MinIO cho cenvi: build từ mã nguồn của fork này (+ mc), không phụ thuộc minio/minio trên Docker Hub.
+# CI: .github/workflows/cenvi-docker.yml -> ducdo63/cenvi_minio
+# Build tay:  docker build -f Dockerfile.cenvi -t ducdo63/cenvi_minio:latest .
+
+FROM golang:1.24-alpine AS build
+
+# .git bị .dockerignore loại ra, nên version/commit truyền qua build-arg
+ARG VERSION=2026-01-01T00:00:00Z
+ARG COMMIT=unknown
+ARG MC_VERSION=latest
+
+ENV CGO_ENABLED=0 GOPATH=/go
+RUN apk add --no-cache git ca-certificates
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+RUN RELTAG="RELEASE.$(echo "$VERSION" | tr ':' '-')" \
+ && go build -tags kqueue -trimpath -o /out/minio \
+      -ldflags "-s -w \
+        -X github.com/minio/minio/cmd.Version=${VERSION} \
+        -X github.com/minio/minio/cmd.ReleaseTag=${RELTAG} \
+        -X github.com/minio/minio/cmd.CommitID=${COMMIT} \
+        -X github.com/minio/minio/cmd.ShortCommitID=$(echo "$COMMIT" | cut -c1-12) \
+        -X github.com/minio/minio/cmd.CopyrightYear=$(echo "$VERSION" | cut -c1-4)" \
+      . \
+ && /out/minio --version
+
+# mc dùng cho container minio-init (tạo bucket, user, policy)
+RUN go install -trimpath -ldflags "-s -w" github.com/minio/mc@${MC_VERSION} \
+ && cp /go/bin/mc /out/mc \
+ && /out/mc --version
+
+FROM alpine:3.22
+
+# curl: healthcheck trong docker-compose; sh: scripts/init.sh
+RUN apk add --no-cache ca-certificates curl tzdata
+
+COPY --from=build /out/minio /usr/bin/minio
+COPY --from=build /out/mc /usr/bin/mc
+COPY dockerscripts/docker-entrypoint.sh /usr/bin/docker-entrypoint.sh
+COPY LICENSE CREDITS /licenses/
+RUN chmod +x /usr/bin/minio /usr/bin/mc /usr/bin/docker-entrypoint.sh
+
+ENV MINIO_ACCESS_KEY_FILE=access_key \
+    MINIO_SECRET_KEY_FILE=secret_key \
+    MINIO_ROOT_USER_FILE=access_key \
+    MINIO_ROOT_PASSWORD_FILE=secret_key \
+    MINIO_KMS_SECRET_KEY_FILE=kms_master_key \
+    MINIO_CONFIG_ENV_FILE=config.env \
+    MC_CONFIG_DIR=/tmp/.mc
+
+EXPOSE 9000 9001
+VOLUME ["/data"]
+
+ENTRYPOINT ["/usr/bin/docker-entrypoint.sh"]
+CMD ["minio"]
