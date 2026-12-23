@@ -1,0 +1,55 @@
+name: Cenvi MinIO build+push
+
+# Build image MinIO từ mã nguồn fork này rồi đẩy lên ducdo63/cenvi_minio.
+# Chạy khi push lên master, hoặc bấm tay (workflow_dispatch).
+# Cần secrets giống cenvi_launch: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'Dockerfile.cenvi'
+      - '.github/workflows/cenvi-docker.yml'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Version = thời điểm commit (UTC), giống cách MinIO đặt tên RELEASE
+      - name: Get version
+        id: get_version
+        run: |
+          VERSION=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "TAG=$(echo $VERSION | tr -d ':-' | tr 'T' '-' | tr -d 'Z')" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.cenvi
+          push: true
+          build-args: |
+            VERSION=${{ steps.get_version.outputs.VERSION }}
+            COMMIT=${{ github.sha }}
+          tags: |
+            ducdo63/cenvi_minio:${{ steps.get_version.outputs.TAG }}
+            ducdo63/cenvi_minio:latest
